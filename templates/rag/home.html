@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Django RAG</title>
+  <style>
+    :root {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 960px;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.75rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.5rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    input, button { width: 100%; margin-top: 0.35rem; padding: 0.65rem; box-sizing: border-box; font-size: 1rem; }
+    button { margin-top: 1rem; cursor: pointer; font-weight: 600; }
+    .muted { color: #71717a; font-size: 0.95rem; }
+
+    .response-panel {
+      margin-top: 0.75rem;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+      background: #fafafa;
+      min-height: 420px;
+      max-height: 75vh;
+      overflow: auto;
+      padding: 1.25rem 1.5rem;
+      font-size: 1rem;
+    }
+
+    .response-panel.empty {
+      color: #a1a1aa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .answer-block {
+      background: #fff;
+      border: 1px solid #d4d4d8;
+      border-radius: 8px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .answer-block h3 {
+      margin: 0 0 0.75rem;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #52525b;
+    }
+
+    .answer-text {
+      font-size: 1.15rem;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    .section-title {
+      font-size: 1rem;
+      font-weight: 700;
+      margin: 1.25rem 0 0.75rem;
+      color: #18181b;
+    }
+
+    .source-card {
+      background: #fff;
+      border: 1px solid #e4e4e7;
+      border-radius: 6px;
+      padding: 1rem 1.15rem;
+      margin-bottom: 0.75rem;
+      font-size: 0.95rem;
+    }
+
+    .source-card strong { color: #18181b; }
+    .source-meta { color: #71717a; font-size: 0.875rem; margin-top: 0.35rem; }
+    .source-excerpt {
+      margin-top: 0.65rem;
+      padding-top: 0.65rem;
+      border-top: 1px dashed #e4e4e7;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      line-height: 1.55;
+    }
+
+    .json-fallback {
+      margin: 0;
+      font-family: ui-monospace, "Cascadia Code", monospace;
+      font-size: 0.9rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    details {
+      margin-top: 1rem;
+      border: 1px solid #e4e4e7;
+      border-radius: 6px;
+      background: #fff;
+    }
+
+    summary {
+      padding: 0.75rem 1rem;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    details pre {
+      margin: 0;
+      padding: 1rem 1.15rem;
+      border-top: 1px solid #e4e4e7;
+      background: #f4f4f5;
+      overflow: auto;
+      max-height: 320px;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>Django RAG (OpenAI + Pinecone)</h1>
+  <p class="muted">Upload any document file (PDF, Word, Excel, PowerPoint, text, CSV, JSON, HTML, and more), then ask a question.</p>
+
+  <section>
+    <h2>1. Upload document</h2>
+    <label>Title (optional) <input id="title" type="text" placeholder="Uses filename if empty"></label>
+    <label>File <input id="file" type="file"></label>
+    <button type="button" id="addDoc">Upload &amp; index</button>
+  </section>
+
+  <section>
+    <h2>2. Ask a question</h2>
+    <label>Question <input id="question" type="text" placeholder="What does the document say about...?"></label>
+    <label>Document ID (optional) <input id="documentId" type="number" placeholder="Leave empty to search all"></label>
+    <button type="button" id="ask">Ask RAG</button>
+  </section>
+
+  <h2>Response</h2>
+  <div id="output" class="response-panel empty">Response will appear here after upload or query.</div>
+
+  <script>
+    const output = document.getElementById("output");
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text == null ? "" : String(text);
+      return div.innerHTML;
+    }
+
+    function renderQueryResponse(data) {
+      let html = `
+        <div class="answer-block">
+          <h3>Answer</h3>
+          <div class="answer-text">${escapeHtml(data.answer || "No answer returned.")}</div>
+        </div>
+      `;
+
+      if (data.sources && data.sources.length) {
+        html += `<div class="section-title">Sources (${data.sources.length})</div>`;
+        for (const src of data.sources) {
+          html += `
+            <div class="source-card">
+              <strong>${escapeHtml(src.document_title || "Unknown")}</strong>
+              <div class="source-meta">
+                Document ID: ${escapeHtml(src.document_id)} ·
+                Chunk: ${escapeHtml(src.chunk_index)} ·
+                Score: ${escapeHtml(Number(src.score).toFixed(4))}
+              </div>
+              <div class="source-excerpt">${escapeHtml(src.excerpt || "")}</div>
+            </div>
+          `;
+        }
+      }
+
+      if (data.matches && data.matches.length) {
+        html += `
+          <details>
+            <summary>Raw matches (${data.matches.length}) — Pinecone debug data</summary>
+            <pre>${escapeHtml(JSON.stringify(data.matches, null, 2))}</pre>
+          </details>
+        `;
+      }
+
+      if (data.error) {
+        html = `<div class="answer-block"><h3>Error</h3><div class="answer-text">${escapeHtml(data.error)}</div></div>` + html;
+      }
+
+      return html;
+    }
+
+    function show(data) {
+      output.classList.remove("empty");
+
+      if (data && typeof data.answer === "string") {
+        output.innerHTML = renderQueryResponse(data);
+        return;
+      }
+
+      output.innerHTML = `<pre class="json-fallback">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+    }
+
+    document.getElementById("addDoc").onclick = async () => {
+      const fileInput = document.getElementById("file");
+      if (!fileInput.files.length) {
+        show({ error: "Please choose a file to upload." });
+        return;
+      }
+      output.classList.add("empty");
+      output.textContent = "Uploading and indexing…";
+
+      const form = new FormData();
+      form.append("file", fileInput.files[0]);
+      const title = document.getElementById("title").value;
+      if (title) form.append("title", title);
+      form.append("auto_index", "true");
+
+      const res = await fetch("/api/documents/", { method: "POST", body: form });
+      show(await res.json());
+    };
+
+    document.getElementById("ask").onclick = async () => {
+      output.classList.add("empty");
+      output.textContent = "Searching documents and generating answer…";
+
+      const body = { question: document.getElementById("question").value };
+      const docId = document.getElementById("documentId").value;
+      if (docId) body.document_id = parseInt(docId, 10);
+
+      const res = await fetch("/api/query/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      show(await res.json());
+    };
+  </script>
+</body>
+</html>
